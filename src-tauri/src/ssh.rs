@@ -197,6 +197,42 @@ impl SshManager {
         self.next_generation.fetch_add(1, Ordering::SeqCst)
     }
 
+    /// 使用私钥文本内容认证：Unix 下优先尝试内存认证，失败或非 Unix 平台（如 Windows WinCNG 后端无该接口）时回退为临时私钥文件认证
+    fn auth_with_key_content(
+        sess: &Session,
+        username: &str,
+        key_data: &str,
+        pass: Option<&str>,
+    ) -> Result<(), String> {
+        #[cfg(unix)]
+        let mem_err: Option<String> =
+            match sess.userauth_pubkey_memory(username, None, key_data, pass) {
+                Ok(()) => return Ok(()),
+                Err(err) => Some(err.to_string()),
+            };
+        #[cfg(not(unix))]
+        let mem_err: Option<String> = None;
+
+        let temp_key_path =
+            std::env::temp_dir().join(format!("tini_key_{}.pem", uuid::Uuid::new_v4()));
+        std::fs::write(&temp_key_path, key_data).map_err(|e| match &mem_err {
+            Some(err) => format!("内存私钥认证失败 ({}) 且写入临时私钥失败: {}", err, e),
+            None => format!("写入临时私钥失败: {}", e),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&temp_key_path) {
+                let mut p = meta.permissions();
+                p.set_mode(0o600);
+                let _ = std::fs::set_permissions(&temp_key_path, p);
+            }
+        }
+        let auth_res = sess.userauth_pubkey_file(username, None, &temp_key_path, pass);
+        let _ = std::fs::remove_file(&temp_key_path);
+        auth_res.map_err(|e| format!("私钥内容认证失败: {}", e))
+    }
+
     pub fn establish_connection(options: &SshConnectOptions) -> Result<Session, String> {
         let addr = format!("{}:{}", options.host, options.port);
         let sock_addr = addr
@@ -248,29 +284,7 @@ impl SshManager {
                     sess.userauth_pubkey_file(&options.username, None, &expanded_path, pass)
                         .map_err(|e| format!("私钥文件认证失败: {}", e))?;
                 } else if key_data.contains("PRIVATE KEY") {
-                    match sess.userauth_pubkey_memory(&options.username, None, &key_data, pass) {
-                        Ok(()) => {}
-                        Err(mem_err) => {
-                            let temp_key_path = std::env::temp_dir()
-                                .join(format!("tini_key_{}.pem", uuid::Uuid::new_v4()));
-                            std::fs::write(&temp_key_path, &key_data).map_err(|e| {
-                                format!("内存私钥认证失败 ({}) 且写入临时私钥失败: {}", mem_err, e)
-                            })?;
-                            #[cfg(unix)]
-                            {
-                                use std::os::unix::fs::PermissionsExt;
-                                if let Ok(meta) = std::fs::metadata(&temp_key_path) {
-                                    let mut p = meta.permissions();
-                                    p.set_mode(0o600);
-                                    let _ = std::fs::set_permissions(&temp_key_path, p);
-                                }
-                            }
-                            let auth_res =
-                                sess.userauth_pubkey_file(&options.username, None, &temp_key_path, pass);
-                            let _ = std::fs::remove_file(&temp_key_path);
-                            auth_res.map_err(|e| format!("私钥内容认证失败: {}", e))?;
-                        }
-                    }
+                    Self::auth_with_key_content(&sess, &options.username, &key_data, pass)?;
                 } else {
                     return Err(format!(
                         "未找到私钥文件: {}（若填写的是私钥内容请包含完整 BEGIN/END PRIVATE KEY 头尾）",
