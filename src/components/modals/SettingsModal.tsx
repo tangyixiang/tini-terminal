@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, CheckCircle2, AlertCircle, Loader2, Palette, Sparkles } from 'lucide-react';
+import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { useAgentStore } from '../../stores/useAgentStore';
@@ -43,6 +44,28 @@ export const SettingsModal: React.FC = () => {
     success: boolean;
     message: string;
   } | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(() =>
+    window.__TAURI_INTERNALS__
+      ? null
+      : typeof __APP_VERSION__ === 'string' && __APP_VERSION__
+        ? __APP_VERSION__
+        : null
+  );
+
+  useEffect(() => {
+    if (!isSettingsModalOpen || !window.__TAURI_INTERNALS__) return;
+    let active = true;
+    getVersion()
+      .then((ver) => {
+        if (active) setAppVersion(ver);
+      })
+      .catch(() => {
+        if (active) setAppVersion(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isSettingsModalOpen]);
 
   useEffect(() => {
     const list =
@@ -298,10 +321,11 @@ export const SettingsModal: React.FC = () => {
             </div>
 
             <div
-              className="text-[10px] px-2 py-1 font-mono"
+              className="text-[10px] px-2 py-1 font-mono space-y-0.5"
               style={{ color: currentTheme.ui.textMuted }}
             >
-              配置自动同步本地
+              {appVersion && <div>版本 v{appVersion}</div>}
+              <div>配置自动同步本地</div>
             </div>
           </div>
 
