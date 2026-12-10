@@ -117,6 +117,16 @@ pub struct ChatHistoryRecord {
     pub created_at: i64,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ChatConversationRecord {
+    pub id: String,
+    pub scope_key: String,
+    pub title: String,
+    pub message_count: usize,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 pub struct StorageManager {
     db_path: PathBuf,
 }
@@ -201,6 +211,18 @@ impl StorageManager {
             CREATE INDEX IF NOT EXISTS idx_chat_history_key
             ON chat_history(session_key, created_at);
 
+            CREATE TABLE IF NOT EXISTS chat_conversations (
+                id TEXT PRIMARY KEY,
+                scope_key TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message_count INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_chat_conversations_scope
+            ON chat_conversations(scope_key, updated_at DESC);
+
             CREATE TABLE IF NOT EXISTS snippets (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -269,7 +291,69 @@ impl StorageManager {
             );
         }
 
+        // 兼容迁移：将旧版直接按 scope_key 存储的 chat_history 自动登记为历史会话条目
+        self.migrate_legacy_chat_history(&conn)?;
+
         Ok(())
+    }
+
+    fn migrate_legacy_chat_history(&self, conn: &Connection) -> Result<()> {
+        let mut stmt = conn.prepare(
+            "SELECT h.session_key, COUNT(*) AS cnt, MIN(h.created_at), MAX(h.created_at)
+             FROM chat_history h
+             LEFT JOIN chat_conversations c ON c.id = h.session_key
+             WHERE c.id IS NULL
+             GROUP BY h.session_key",
+        )?;
+        let legacy_rows: Vec<(String, i64, i64, i64)> = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        for (session_key, cnt, min_ts, max_ts) in legacy_rows {
+            if cnt <= 0 {
+                continue;
+            }
+            let title = self
+                .extract_conversation_title(conn, &session_key)
+                .unwrap_or_else(|| "历史对话".to_string());
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO chat_conversations (id, scope_key, title, message_count, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![session_key, session_key, title, cnt, min_ts, max_ts],
+            );
+        }
+        Ok(())
+    }
+
+    fn extract_conversation_title(&self, conn: &Connection, session_key: &str) -> Option<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT payload_json FROM chat_history WHERE session_key = ?1 ORDER BY created_at ASC LIMIT 10",
+            )
+            .ok()?;
+        let rows = stmt
+            .query_map(params![session_key], |row| row.get::<_, String>(0))
+            .ok()?;
+        for raw in rows.flatten() {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if val.get("role").and_then(|v| v.as_str()) == Some("user") {
+                    if let Some(content) = val.get("content").and_then(|v| v.as_str()) {
+                        let single_line: String = content
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if !single_line.is_empty() {
+                            let truncated: String = single_line.chars().take(36).collect();
+                            return Some(truncated);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn list_servers(&self) -> Result<Vec<ServerRecord>> {
@@ -493,12 +577,93 @@ impl StorageManager {
     }
 
     pub fn clear_chat_history(&self, session_key: &str) -> Result<()> {
-        let conn = self.get_connection()?;
-        conn.execute(
+        let mut conn = self.get_connection()?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "DELETE FROM chat_history WHERE session_key = ?1",
             params![session_key],
         )?;
+        tx.execute(
+            "DELETE FROM chat_conversations WHERE id = ?1",
+            params![session_key],
+        )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    pub fn list_chat_conversations(
+        &self,
+        scope_key: &str,
+        limit: usize,
+    ) -> Result<Vec<ChatConversationRecord>> {
+        let conn = self.get_connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, scope_key, title, message_count, created_at, updated_at
+             FROM chat_conversations
+             WHERE scope_key = ?1
+             ORDER BY updated_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![scope_key, limit as i64], |row| {
+            let count: i64 = row.get(3)?;
+            Ok(ChatConversationRecord {
+                id: row.get(0)?,
+                scope_key: row.get(1)?,
+                title: row.get(2)?,
+                message_count: count.max(0) as usize,
+                created_at: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
+        })?;
+        let mut list = Vec::new();
+        for r in rows {
+            if let Ok(item) = r {
+                list.push(item);
+            }
+        }
+        Ok(list)
+    }
+
+    pub fn save_chat_conversation(
+        &self,
+        conversation: &ChatConversationRecord,
+        messages: &[ChatHistoryRecord],
+    ) -> Result<()> {
+        let mut conn = self.get_connection()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO chat_conversations (id, scope_key, title, message_count, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                scope_key = excluded.scope_key,
+                title = excluded.title,
+                message_count = excluded.message_count,
+                updated_at = excluded.updated_at",
+            params![
+                conversation.id,
+                conversation.scope_key,
+                conversation.title,
+                messages.len() as i64,
+                conversation.created_at,
+                conversation.updated_at,
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM chat_history WHERE session_key = ?1",
+            params![conversation.id],
+        )?;
+        for rec in messages {
+            tx.execute(
+                "INSERT INTO chat_history (id, session_key, payload_json, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![rec.id, conversation.id, rec.payload_json, rec.created_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_chat_conversation(&self, conversation_id: &str) -> Result<()> {
+        self.clear_chat_history(conversation_id)
     }
 
     // ---------------- 工作区与任务 ----------------
@@ -737,6 +902,50 @@ mod tests {
         assert_eq!(storage.list_servers().unwrap().len(), 1);
         storage.delete_server("test-srv-1").unwrap();
         assert_eq!(storage.list_servers().unwrap().len(), 0);
+
+        // 验证旧版 chat_history 自动迁移为历史会话及新会话 CRUD
+        let legacy_msg = ChatHistoryRecord {
+            id: "m-legacy-1".to_string(),
+            session_key: "srv:legacy".to_string(),
+            payload_json: r#"{"id":"m-legacy-1","role":"user","content":"检查 nginx 状态","timestamp":1700000100}"#.to_string(),
+            created_at: 1700000100,
+        };
+        storage
+            .save_chat_history("srv:legacy", &[legacy_msg])
+            .expect("save legacy chat_history should succeed");
+        storage.init_db().expect("re-init should migrate legacy");
+        let migrated = storage
+            .list_chat_conversations("srv:legacy", 20)
+            .expect("list migrated conversations");
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].id, "srv:legacy");
+        assert_eq!(migrated[0].title, "检查 nginx 状态");
+
+        let conv = ChatConversationRecord {
+            id: "conv-1".to_string(),
+            scope_key: "srv:1".to_string(),
+            title: "排查磁盘占用".to_string(),
+            message_count: 1,
+            created_at: 1700000200,
+            updated_at: 1700000300,
+        };
+        let msg = ChatHistoryRecord {
+            id: "m-1".to_string(),
+            session_key: "conv-1".to_string(),
+            payload_json: r#"{"id":"m-1","role":"user","content":"排查磁盘占用","timestamp":1700000200}"#.to_string(),
+            created_at: 1700000200,
+        };
+        storage
+            .save_chat_conversation(&conv, &[msg])
+            .expect("save_chat_conversation should succeed");
+        let list = storage.list_chat_conversations("srv:1", 20).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "conv-1");
+        assert_eq!(storage.load_chat_history("conv-1", 20).unwrap().len(), 1);
+
+        storage.delete_chat_conversation("conv-1").unwrap();
+        assert_eq!(storage.list_chat_conversations("srv:1", 20).unwrap().len(), 0);
+        assert_eq!(storage.load_chat_history("conv-1", 20).unwrap().len(), 0);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

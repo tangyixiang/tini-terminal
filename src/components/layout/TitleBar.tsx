@@ -24,11 +24,14 @@ export const TitleBar: React.FC = () => {
   const {
     toggleServerModal,
     toggleSettingsModal,
+    isSftpDrawerOpen,
     toggleSftpDrawer,
     toggleAiPanel,
     isAiPanelOpen,
     isServerSidebarOpen,
     toggleServerSidebar,
+    primaryMode,
+    setPrimaryMode,
     terminalFontSize,
     setTerminalFontSize,
     themeId,
@@ -38,27 +41,48 @@ export const TitleBar: React.FC = () => {
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const currentTheme = BUILTIN_THEMES[themeId] || BUILTIN_THEMES.aliyun;
-  const headerRef = useRef<HTMLElement>(null);
   const themeMenuRef = useRef<HTMLDivElement>(null);
   const isMac = isMacPlatform();
 
-  // Windows / Linux 方案 A：同步窗口最大化状态以切换最大化/还原图标
+  // Windows / Linux：通过原生窗口 onResized 与 resize 同步最大化状态，及时切换最大化/还原图标
   useEffect(() => {
     if (isMac || !window.__TAURI_INTERNALS__) return;
+    let disposed = false;
+    let unlistenResize: (() => void) | null = null;
+
     const syncMax = async () => {
+      if (disposed) return;
       try {
-        const maximized = await invoke<boolean>('is_window_maximized');
-        setIsMaximized(maximized);
+        const maximized = await getCurrentWindow().isMaximized();
+        if (!disposed) setIsMaximized(maximized);
       } catch {
         try {
-          const maximized = await getCurrentWindow().isMaximized();
-          setIsMaximized(maximized);
+          const maximized = await invoke<boolean>('is_window_maximized');
+          if (!disposed) setIsMaximized(maximized);
         } catch {}
       }
     };
+
     syncMax();
+    getCurrentWindow()
+      .onResized(() => {
+        syncMax();
+      })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenResize = unlisten;
+        }
+      })
+      .catch(() => {});
+
     window.addEventListener('resize', syncMax);
-    return () => window.removeEventListener('resize', syncMax);
+    return () => {
+      disposed = true;
+      window.removeEventListener('resize', syncMax);
+      if (unlistenResize) unlistenResize();
+    };
   }, [isMac]);
 
   useEffect(() => {
@@ -104,46 +128,18 @@ export const TitleBar: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    const el = headerRef.current;
-    if (!el) return;
-
-    const handleMouseDown = async (e: MouseEvent) => {
-      if (e.button !== 0) return;
-      const target = e.target as HTMLElement | null;
-      if (!target) return;
-
-      if (
-        target.closest(
-          'button, a, input, select, textarea, [data-tauri-drag-region="false"], [data-tauri-no-drag]'
-        )
-      ) {
-        return;
-      }
-
-      if (e.detail === 2) {
-        await handleToggleMaximize();
-        return;
-      }
-
-      try {
-        await getCurrentWindow().startDragging();
-      } catch {
-        invoke('drag_window').catch(() => {});
-      }
-    };
-
-    el.addEventListener('mousedown', handleMouseDown);
-    return () => {
-      el.removeEventListener('mousedown', handleMouseDown);
-    };
-  }, []);
+  const handleToggleSftp = () => {
+    const nextOpen = !isSftpDrawerOpen;
+    if (nextOpen && primaryMode === 'workspace') {
+      setPrimaryMode('terminal');
+    }
+    toggleSftpDrawer(nextOpen);
+  };
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
 
   return (
     <header
-      ref={headerRef}
       data-tauri-drag-region="deep"
       className={`h-10 border-b flex items-center justify-between ${
         isMac ? 'pl-[76px] pr-3' : 'pl-3 pr-0'
@@ -160,7 +156,6 @@ export const TitleBar: React.FC = () => {
         className="flex items-center gap-2 mr-3 shrink-0 py-1"
       >
         <button
-          data-tauri-no-drag
           data-tauri-drag-region="false"
           onClick={() => toggleServerSidebar()}
           className="p-1 rounded cursor-pointer mr-0.5 hover:opacity-100 opacity-70 transition-opacity"
@@ -176,7 +171,7 @@ export const TitleBar: React.FC = () => {
 
         <img
           src="/tini-terminal-icon.svg"
-          alt="Tini Terminal"
+          alt="TiniTerminal"
           className="w-4 h-4 rounded shrink-0 pointer-events-none"
         />
         <span
@@ -184,7 +179,7 @@ export const TitleBar: React.FC = () => {
           className="text-xs font-semibold tracking-wider font-mono"
           style={{ color: currentTheme.ui.text }}
         >
-          TINI TERMINAL
+          TiniTerminal
         </span>
       </div>
 
@@ -222,7 +217,6 @@ export const TitleBar: React.FC = () => {
 
       {/* 右侧：全局动作按钮 + Windows/Linux 原生窗口控制按钮 */}
       <div
-        data-tauri-no-drag
         data-tauri-drag-region="false"
         className="flex items-center gap-2 shrink-0 ml-2 h-full"
       >
@@ -331,13 +325,17 @@ export const TitleBar: React.FC = () => {
         </button>
 
         <button
-          onClick={() => toggleSftpDrawer()}
-          className="p-1.5 rounded cursor-pointer"
-          style={{
-            backgroundColor: currentTheme.ui.hoverBg,
-            color: currentTheme.ui.text,
-          }}
-          title="SFTP 文件管理器"
+          onClick={handleToggleSftp}
+          className="p-1.5 rounded cursor-pointer transition-colors"
+          style={
+            isSftpDrawerOpen
+              ? getPrimaryButtonStyle(currentTheme)
+              : {
+                  backgroundColor: currentTheme.ui.hoverBg,
+                  color: currentTheme.ui.text,
+                }
+          }
+          title={isSftpDrawerOpen ? '收起 SFTP 面板' : '展开 SFTP 文件管理器'}
         >
           <FolderKanban className="w-4 h-4" />
         </button>

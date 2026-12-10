@@ -75,7 +75,7 @@ export const SftpToolbar: React.FC<SftpToolbarProps> = ({
   return (
     <>
       <div
-        className="h-9 border-b px-2.5 flex items-center justify-between gap-2 text-xs shrink-0"
+        className="h-8 border-b px-2.5 flex items-center justify-between gap-2 text-xs shrink-0"
         style={{
           backgroundColor: theme.ui.sidebarBg,
           borderColor: theme.ui.border,
@@ -246,7 +246,7 @@ export const SftpToolbar: React.FC<SftpToolbarProps> = ({
 
       {showFilterBar && (
         <div
-          className="px-2.5 py-1.5 border-b flex items-center justify-between gap-2 text-[11px] shrink-0"
+          className="px-2.5 py-1 border-b flex items-center justify-between gap-2 text-[11px] shrink-0"
           style={{ borderColor: theme.ui.border }}
         >
           <div className="relative flex-1">

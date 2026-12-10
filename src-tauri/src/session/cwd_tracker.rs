@@ -110,7 +110,7 @@ impl CwdTracker {
             session_manager.update_context(session_id, |ctx| {
                 ctx.user = Some(user);
                 ctx.hostname = Some(host);
-                if dir_part.starts_with('/') || dir_part == "~" {
+                if dir_part.starts_with('/') || dir_part == "~" || dir_part.starts_with("~/") {
                     ctx.cwd = Some(dir_part);
                 }
             });

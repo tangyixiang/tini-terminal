@@ -125,3 +125,28 @@
   background-color: #23d18b !important;
 }
 
+/* 纵向拖拽调高手柄（SFTP 底部停靠面板）：热区 10px，高亮线 2px */
+.resize-handle-y {
+  height: 10px;
+  margin-top: -5px;
+  margin-bottom: -5px;
+  cursor: row-resize;
+  position: relative;
+  z-index: 30;
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.resize-handle-y::after {
+  content: '';
+  height: 2px;
+  width: 100%;
+  background-color: transparent;
+  transition: background-color 0.15s ease;
+}
+.resize-handle-y:hover::after,
+.resize-handle-y.resizing::after {
+  background-color: #23d18b !important;
+}
+

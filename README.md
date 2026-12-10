@@ -1,4 +1,4 @@
-# Tini Terminal
+# TiniTerminal
 
 一个跨平台、极简高效且内置 AI Agent 的 SSH 终端工具。融合专业级 WebGL 终端渲染、本地与远程服务器管理以及大模型智能运维能力。
 
@@ -19,7 +19,7 @@
 
 ```text
 +-------------------------------------------------------------+
-|                        Tini Terminal                        |
+|                        TiniTerminal                         |
 |                                                             |
 | 前端交互层 (React 19 + TypeScript + Tailwind CSS v4 + Vite) |
 | - 服务器管理与分组导航 (ServerSidebar)                      |
@@ -58,7 +58,7 @@
 请在终端中执行以下命令清除下载隔离属性即可正常使用：
 
 ```bash
-xattr -cr /Applications/tini-terminal.app
+xattr -cr /Applications/TiniTerminal.app
 ```
 
 ---

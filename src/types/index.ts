@@ -98,6 +98,15 @@ export interface ChatMessage {
   toolCalls?: ToolCallItem[];
 }
 
+export interface ChatConversationSummary {
+  id: string;
+  scope_key: string;
+  title: string;
+  message_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface RemoteFileInfo {
   name: string;
   path: string;
@@ -177,6 +186,7 @@ export interface TaskPlan {
 export type AppPrimaryMode = 'terminal' | 'workspace';
 
 export interface SessionAgentState {
+  conversationId: string | null;
   messages: ChatMessage[];
   isThinking: boolean;
   pendingToolCall: ToolCallItem | null;

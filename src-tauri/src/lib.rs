@@ -21,7 +21,6 @@ use task::TaskManager;
 use workspace::WorkspaceManager;
 
 use std::sync::Arc;
-#[cfg(not(target_os = "macos"))]
 use tauri::Manager;
 
 pub struct AppState {
@@ -59,10 +58,13 @@ pub fn run() {
     tauri::Builder::default()
         .manage(app_state)
         .setup(|app| {
-            // 方案 A：Windows / Linux 关闭系统装饰，统一使用自绘无边框标题栏；macOS 保留 Overlay 交通灯
-            #[cfg(not(target_os = "macos"))]
+            // 先在隐藏态完成非 macOS 去装饰，再统一展示窗口，避免 Windows 首帧非客户区与拖拽命中竞态
             if let Some(win) = app.get_webview_window("main") {
-                let _ = win.set_decorations(false);
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = win.set_decorations(false);
+                }
+                let _ = win.show();
             }
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -118,6 +120,9 @@ pub fn run() {
             commands::agent::load_chat_history,
             commands::agent::save_chat_history,
             commands::agent::clear_chat_history,
+            commands::agent::list_chat_conversations,
+            commands::agent::save_chat_conversation,
+            commands::agent::delete_chat_conversation,
             commands::window::drag_window,
             commands::window::minimize_window,
             commands::window::close_window,

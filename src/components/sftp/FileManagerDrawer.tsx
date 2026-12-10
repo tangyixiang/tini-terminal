@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Folder, Upload, X } from 'lucide-react';
+import { Compass, Folder, Maximize2, Minimize2, Upload, X } from 'lucide-react';
 import { useTerminalStore } from '../../stores/useTerminalStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { BUILTIN_THEMES } from '../../types/theme';
@@ -10,58 +10,105 @@ import { SftpEditorPane } from './SftpEditorPane';
 import { SftpTransferQueue } from './SftpTransferQueue';
 import { SftpDialogs } from './SftpDialogs';
 
-export const FileManagerDrawer: React.FC = () => {
-  const { isSftpDrawerOpen, toggleSftpDrawer, themeId } = useSettingsStore();
+interface FileManagerDrawerProps {
+  height: number;
+  isExpanded: boolean;
+  onToggleExpand: () => void;
+}
+
+export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
+  height,
+  isExpanded,
+  onToggleExpand,
+}) => {
+  const {
+    isSftpDrawerOpen,
+    toggleSftpDrawer,
+    sftpFollowTerminalCwd,
+    setSftpFollowTerminalCwd,
+    themeId,
+  } = useSettingsStore();
   const currentTheme = BUILTIN_THEMES[themeId] || BUILTIN_THEMES.aliyun;
   const { tabs, activeTabId } = useTerminalStore();
   const activeTab = tabs.find((t) => t.id === activeTabId);
 
   const drawerRef = useRef<HTMLDivElement>(null);
-  const ctrl = useSftpController(isSftpDrawerOpen, activeTab, drawerRef);
+  const ctrl = useSftpController(isSftpDrawerOpen, activeTab, drawerRef, sftpFollowTerminalCwd);
 
   if (!isSftpDrawerOpen) return null;
 
   return (
     <div
       ref={drawerRef}
-      className="fixed inset-y-0 right-0 border-l shadow-2xl z-40 flex flex-col select-none transition-colors duration-200"
+      className="border-t flex flex-col shrink-0 select-none transition-colors duration-200 relative overflow-hidden"
       style={{
-        width: `min(${ctrl.drawerWidth}px, 82vw)`,
+        height,
         backgroundColor: currentTheme.ui.cardBg,
         borderColor: currentTheme.ui.border,
         color: currentTheme.ui.text,
       }}
     >
-      {/* 左侧宽度拖拽条 */}
+      {/* 底部停靠面板头部 */}
       <div
-        onMouseDown={ctrl.handleResizeDrawer}
-        className="absolute inset-y-0 -left-1.5 w-3 cursor-col-resize z-50 hover:bg-emerald-500/20"
-        title="按住左右拖拽调整 SFTP 抽屉宽度"
-      />
-
-      {/* 头部标题 */}
-      <div
-        className="h-10 px-3 border-b flex items-center justify-between shrink-0"
+        className="h-8 px-3 border-b flex items-center justify-between shrink-0"
         style={{
           backgroundColor: currentTheme.ui.headerBg,
           borderColor: currentTheme.ui.border,
         }}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <Folder className="w-4 h-4 shrink-0" style={{ color: currentTheme.ui.accent }} />
-          <span className="text-xs font-semibold whitespace-nowrap">SFTP 文件管理器</span>
-          <span className="text-[10px] font-mono truncate" style={{ color: currentTheme.ui.textMuted }}>
-            {activeTab?.title || '无活动 SSH 会话'}
+          <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: currentTheme.ui.accent }} />
+          <span className="text-xs font-semibold whitespace-nowrap">SFTP</span>
+          <span className="text-[11px] font-mono truncate" style={{ color: currentTheme.ui.textMuted }}>
+            {activeTab?.isSsh && activeTab.server
+              ? `${activeTab.server.username}@${activeTab.server.name} (${activeTab.server.host})`
+              : activeTab?.title || '无活动 SSH 会话'}
           </span>
         </div>
-        <button
-          onClick={() => toggleSftpDrawer(false)}
-          className="p-1 rounded cursor-pointer hover:opacity-100 opacity-60 transition-opacity"
-          style={{ color: currentTheme.ui.text }}
-          title="关闭"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSftpFollowTerminalCwd(!sftpFollowTerminalCwd)}
+            className="px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer border transition-colors"
+            style={{
+              backgroundColor: sftpFollowTerminalCwd
+                ? currentTheme.ui.hoverBg
+                : 'transparent',
+              borderColor: sftpFollowTerminalCwd
+                ? currentTheme.ui.accent
+                : currentTheme.ui.border,
+              color: sftpFollowTerminalCwd
+                ? currentTheme.ui.accent
+                : currentTheme.ui.textMuted,
+            }}
+            title={
+              sftpFollowTerminalCwd
+                ? '已开启跟随终端目录（点击关闭）'
+                : '开启后自动感知并同步终端当前所在目录'
+            }
+          >
+            <Compass className="w-3 h-3" />
+            <span>跟随终端</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            className="p-1 rounded cursor-pointer hover:opacity-100 opacity-60 transition-opacity"
+            style={{ color: currentTheme.ui.text }}
+            title={isExpanded ? '还原高度' : '展开高度'}
+          >
+            {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => toggleSftpDrawer(false)}
+            className="p-1 rounded cursor-pointer hover:opacity-100 opacity-60 transition-opacity"
+            style={{ color: currentTheme.ui.text }}
+            title="收起面板"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* 面包屑、工具栏与过滤排序栏 */}

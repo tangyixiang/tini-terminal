@@ -210,6 +210,12 @@ impl SftpManager {
             let target_path = if remote_path.is_empty() || remote_path == "." || remote_path == "~" {
                 sftp.realpath(Path::new("."))
                     .map_err(|e| format!("无法解析当前用户根目录: {}", e))?
+            } else if let Some(rest) = remote_path.strip_prefix("~/") {
+                let home = sftp
+                    .realpath(Path::new("."))
+                    .map_err(|e| format!("无法解析当前用户根目录: {}", e))?;
+                sftp.realpath(&home.join(rest))
+                    .map_err(|e| format!("无法解析目标目录 {}: {}", remote_path, e))?
             } else {
                 sftp.realpath(Path::new(remote_path))
                     .map_err(|e| format!("无法解析目标目录 {}: {}", remote_path, e))?

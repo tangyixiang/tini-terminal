@@ -1,8 +1,8 @@
 [package]
 name = "app"
-version = "1.0.6"
-description = "Tini Terminal (SSH & AI Assistant)"
-authors = ["Tini Terminal Team"]
+version = "1.0.7"
+description = "TiniTerminal (SSH & AI Assistant)"
+authors = ["TiniTerminal Team"]
 edition = "2021"
 rust-version = "1.77.2"
 

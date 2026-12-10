@@ -4,7 +4,7 @@ use tauri::State;
 
 use crate::agent::{AgentService, AiStreamEvent, StreamAiChatRequest, TestAiRequest, TestAiResponse};
 use crate::safety::{SafetyCheckResult, SafetyLevel};
-use crate::storage::ChatHistoryRecord;
+use crate::storage::{ChatConversationRecord, ChatHistoryRecord};
 use crate::AppState;
 
 #[tauri::command]
@@ -67,5 +67,40 @@ pub fn clear_chat_history(state: State<Arc<AppState>>, session_key: String) -> R
     state
         .storage
         .clear_chat_history(&session_key)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_chat_conversations(
+    state: State<Arc<AppState>>,
+    scope_key: String,
+    limit: Option<usize>,
+) -> Result<Vec<ChatConversationRecord>, String> {
+    state
+        .storage
+        .list_chat_conversations(&scope_key, limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn save_chat_conversation(
+    state: State<Arc<AppState>>,
+    conversation: ChatConversationRecord,
+    messages: Vec<ChatHistoryRecord>,
+) -> Result<(), String> {
+    state
+        .storage
+        .save_chat_conversation(&conversation, &messages)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_chat_conversation(
+    state: State<Arc<AppState>>,
+    conversation_id: String,
+) -> Result<(), String> {
+    state
+        .storage
+        .delete_chat_conversation(&conversation_id)
         .map_err(|e| e.to_string())
 }

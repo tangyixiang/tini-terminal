@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useMemo, type RefObject } from 'react';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { isMacPlatform, normalizeTauriDragPosition } from '../../lib/platform';
 import { sendToTerminal } from '../../lib/terminal/ptyBridge';
+import { focusManager } from '../../core/focus/FocusManager';
 import type {
   RemoteFileInfo,
   SessionContext,
@@ -26,13 +27,20 @@ interface TransferProgressPayload {
 
 const UPLOAD_CHUNK_BYTES = 256 * 1024;
 const MAX_INLINE_EDIT_BYTES = 2 * 1024 * 1024;
+const FOLLOW_CWD_POLL_MS = 1200;
+
+function isSupportedTerminalCwd(cwd?: string | null): cwd is string {
+  if (!cwd) return false;
+  const trimmed = cwd.trim();
+  return trimmed.startsWith('/') || trimmed === '~' || trimmed.startsWith('~/');
+}
 
 export function useSftpController(
   isOpen: boolean,
   activeTab: TerminalTab | undefined,
-  drawerRef: RefObject<HTMLDivElement | null>
+  drawerRef: RefObject<HTMLDivElement | null>,
+  followTerminalCwd: boolean
 ) {
-  const [drawerWidth, setDrawerWidth] = useState(600);
   const [currentPath, setCurrentPath] = useState('');
   const [isEditingPath, setIsEditingPath] = useState(false);
   const [pathInput, setPathInput] = useState('');
@@ -71,9 +79,12 @@ export function useSftpController(
   currentPathRef.current = currentPath;
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
 
   const tabPathMapRef = useRef<Record<string, string>>({});
   const lastSessionIdRef = useRef<string | null>(null);
+  const lastSyncedTerminalCwdRef = useRef<Record<string, string>>({});
 
   const isEditorDirty = selectedFile !== null && fileContent !== originalContent;
   const hasRunningTransfer = transfers.some((t) => t.status === 'running');
@@ -131,11 +142,13 @@ export function useSftpController(
       const ctx = await invoke<SessionContext | null>('get_session_context', {
         sessionId: tab.sessionId,
       });
-      if (ctx?.cwd && ctx.cwd.startsWith('/')) {
-        await loadDirectory(ctx.cwd);
-        setStatusMsg(`已同步终端当前目录: ${ctx.cwd}`);
+      if (isSupportedTerminalCwd(ctx?.cwd)) {
+        const target = ctx.cwd.trim();
+        lastSyncedTerminalCwdRef.current[tab.sessionId] = target;
+        await loadDirectory(target);
+        setStatusMsg(`已同步终端当前目录: ${target}`);
       } else {
-        setStatusMsg('尚未捕捉到终端当前绝对目录，请先在终端执行任意命令或 cd');
+        setStatusMsg('尚未捕捉到终端当前目录，请先在终端执行任意命令或 cd');
       }
     } catch (e: any) {
       setStatusMsg(`同步终端目录失败: ${e?.message || e}`);
@@ -164,6 +177,62 @@ export function useSftpController(
       setStatusMsg('请先激活并连接一个 SSH 远程终端');
     }
   }, [isOpen, activeTab?.sessionId, activeTab?.isSsh]);
+
+  // 开启「跟随终端」后，感知终端 cwd 变化并自动跳转（仅在终端目录实际变化时切换，不干扰手动浏览）
+  useEffect(() => {
+    if (!followTerminalCwd) {
+      lastSyncedTerminalCwdRef.current = {};
+      return;
+    }
+    if (!isOpen || !activeTab?.isSsh || !activeTab?.connected || !window.__TAURI_INTERNALS__) {
+      return;
+    }
+
+    const sessionId = activeTab.sessionId;
+    let cancelled = false;
+    let checking = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const checkAndSync = async (force: boolean) => {
+      if (cancelled || checking) return;
+      if (loadingRef.current) {
+        if (force && !retryTimer) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            checkAndSync(true);
+          }, 250);
+        }
+        return;
+      }
+      checking = true;
+      try {
+        const ctx = await invoke<SessionContext | null>('get_session_context', { sessionId });
+        if (cancelled || !isSupportedTerminalCwd(ctx?.cwd)) return;
+        const target = ctx.cwd.trim();
+        const prevSynced = lastSyncedTerminalCwdRef.current[sessionId];
+        if (!force && prevSynced === target) return;
+
+        lastSyncedTerminalCwdRef.current[sessionId] = target;
+        if (target === currentPathRef.current) return;
+        await loadDirectory(target);
+      } catch {
+        // 终端会话尚未就绪或已断开时静默忽略
+      } finally {
+        checking = false;
+      }
+    };
+
+    checkAndSync(true);
+    const timer = setInterval(() => {
+      checkAndSync(false);
+    }, FOLLOW_CWD_POLL_MS);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      clearInterval(timer);
+    };
+  }, [isOpen, followTerminalCwd, activeTab?.sessionId, activeTab?.isSsh, activeTab?.connected]);
 
   // 跨平台原生文件/文件夹拖拽上传
   useEffect(() => {
@@ -220,6 +289,17 @@ export function useSftpController(
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
   }, [contextMenu.visible]);
+
+  useEffect(() => {
+    if (isOpen && activeDialog) {
+      focusManager.pushScope('sftp-dialog', 'modal');
+    } else {
+      focusManager.popScope('sftp-dialog');
+    }
+    return () => {
+      focusManager.popScope('sftp-dialog');
+    };
+  }, [isOpen, activeDialog]);
 
   useEffect(() => {
     if (activeDialog && activeDialog !== 'delete') {
@@ -283,25 +363,6 @@ export function useSftpController(
       return sortAsc ? cmp : -cmp;
     });
   }, [files, filterText, showHidden, sortField, sortAsc]);
-
-  const handleResizeDrawer = (e: React.MouseEvent) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startWidth = drawerWidth;
-    document.body.style.cursor = 'col-resize';
-    const onMove = (ev: MouseEvent) => {
-      const next = startWidth - (ev.clientX - startX);
-      const maxW = Math.max(420, window.innerWidth - 200);
-      setDrawerWidth(Math.max(380, Math.min(maxW, next)));
-    };
-    const onUp = () => {
-      document.body.style.cursor = 'default';
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  };
 
   const uploadLocalPaths = async (paths: string[]) => {
     const tab = activeTabRef.current;
@@ -653,8 +714,6 @@ export function useSftpController(
   };
 
   return {
-    drawerWidth,
-    handleResizeDrawer,
     currentPath,
     isEditingPath,
     setIsEditingPath,

@@ -19,6 +19,8 @@ import {
   Download,
   UserCheck,
   Eye,
+  History,
+  MessageSquarePlus,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAgentStore, createDefaultSessionState } from '../../stores/useAgentStore';
@@ -35,6 +37,7 @@ import { MarkdownView } from './MarkdownView';
 import { ThinkingCard } from './shared/ThinkingCard';
 import { ApprovalBanner } from './shared/ApprovalBanner';
 import { ChatComposer } from './shared/ChatComposer';
+import { AgentHistoryPanel } from './AgentHistoryPanel';
 
 export const AgentPanel: React.FC = () => {
   const [input, setInput] = useState('');
@@ -44,6 +47,7 @@ export const AgentPanel: React.FC = () => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isUserScrolledUpRef = useRef(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
   const { tabs, activeTabId } = useTerminalStore();
   const activeTab = tabs.find((t) => t.id === activeTabId);
@@ -62,6 +66,7 @@ export const AgentPanel: React.FC = () => {
 
   const {
     sessions,
+    conversationsByScope,
     executionMode,
     attachTerminalContext,
     setExecutionMode,
@@ -69,6 +74,9 @@ export const AgentPanel: React.FC = () => {
     respondApproval,
     clearMessages,
     loadHistory,
+    selectConversation,
+    startNewConversation,
+    deleteConversation,
   } = useAgentStore();
 
   const [liveContext, setLiveContext] = useState<SessionContext | null>(null);
@@ -77,9 +85,11 @@ export const AgentPanel: React.FC = () => {
       ? `srv:${activeTab.server.id}`
       : 'local'
     : '';
+  const scopeConversations = persistKey ? conversationsByScope[persistKey] || [] : [];
 
-  // 自动加载当前主机的持久化对话历史
+  // 自动加载当前主机的对话历史列表与最近一次对话
   useEffect(() => {
+    setIsHistoryOpen(false);
     if (activeTab && persistKey) {
       loadHistory(activeTab.id, persistKey);
     }
@@ -205,6 +215,23 @@ export const AgentPanel: React.FC = () => {
       abortAgentTask(currentTabId);
     }
     clearMessages(currentTabId, persistKey);
+  };
+
+  const handleNewConversation = () => {
+    if (isThinking) return;
+    startNewConversation(currentTabId);
+    setIsHistoryOpen(false);
+  };
+
+  const handleSelectConversation = async (conversationId: string) => {
+    if (isThinking) return;
+    await selectConversation(currentTabId, conversationId);
+    setIsHistoryOpen(false);
+  };
+
+  const handleDeleteConversation = async (conversationId: string) => {
+    if (!persistKey) return;
+    await deleteConversation(persistKey, conversationId);
   };
 
   const handleExportMarkdown = () => {
@@ -336,6 +363,30 @@ export const AgentPanel: React.FC = () => {
           )}
 
           <button
+            onClick={handleNewConversation}
+            disabled={isThinking || !activeTab}
+            className="p-1 rounded cursor-pointer hover:opacity-100 opacity-60 disabled:opacity-25 transition-opacity"
+            style={{ color: currentTheme.ui.text }}
+            title="新建对话"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            onClick={() => setIsHistoryOpen((prev) => !prev)}
+            disabled={!activeTab}
+            className="p-1 rounded cursor-pointer hover:opacity-100 disabled:opacity-25 transition-opacity relative"
+            style={{
+              color: isHistoryOpen ? currentTheme.ui.accent : currentTheme.ui.text,
+              backgroundColor: isHistoryOpen ? currentTheme.ui.hoverBg : 'transparent',
+              opacity: isHistoryOpen ? 1 : 0.6,
+            }}
+            title={`对话历史 (${scopeConversations.length})`}
+          >
+            <History className="w-3.5 h-3.5" />
+          </button>
+
+          <button
             onClick={handleExportMarkdown}
             disabled={messages.length === 0}
             className="p-1 rounded cursor-pointer hover:opacity-100 opacity-60 disabled:opacity-25 transition-opacity"
@@ -347,9 +398,10 @@ export const AgentPanel: React.FC = () => {
 
           <button
             onClick={handleClear}
-            className="p-1 rounded cursor-pointer hover:opacity-100 opacity-60 transition-opacity"
+            disabled={messages.length === 0 && !currentSessionState.conversationId}
+            className="p-1 rounded cursor-pointer hover:opacity-100 opacity-60 disabled:opacity-25 transition-opacity"
             style={{ color: currentTheme.ui.text }}
-            title="清空对话"
+            title="删除当前对话"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -377,6 +429,20 @@ export const AgentPanel: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* 对话历史列表面板 */}
+      {isHistoryOpen && activeTab && (
+        <AgentHistoryPanel
+          theme={currentTheme}
+          conversations={scopeConversations}
+          activeConversationId={currentSessionState.conversationId}
+          isThinking={isThinking}
+          onSelect={handleSelectConversation}
+          onNewConversation={handleNewConversation}
+          onDelete={handleDeleteConversation}
+          onClose={() => setIsHistoryOpen(false)}
+        />
+      )}
 
       {/* 终端实时上下文与执行通道控制条（直观展示 su 用户切换与 cwd 感知状态） */}
       {activeTab && (

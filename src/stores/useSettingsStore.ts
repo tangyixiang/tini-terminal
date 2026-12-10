@@ -4,9 +4,12 @@ import type { AiSettings, AiProviderConfig, PermissionMode, AppPrimaryMode } fro
 import { BUILTIN_THEMES, type ThemeConfig, type ThemeId } from '../types/theme';
 import { createDefaultProviderConfig } from '../lib/aiProviders';
 import {
+  DEFAULT_SFTP_HEIGHT,
   clampAiPanelPreference,
+  clampSftpPreference,
   clampSidebarPreference,
   nextAiPanelPreference,
+  nextSftpHeightPreference,
 } from '../lib/layout';
 import { useAgentStore } from './useAgentStore';
 import { useWorkspaceStore } from './useWorkspaceStore';
@@ -16,9 +19,11 @@ const STORAGE_KEYS = {
   aiPanelOpen: 'tini_terminal_ai_panel_open',
   primaryMode: 'tini_terminal_primary_mode',
   sftpOpen: 'tini_terminal_sftp_open',
+  sftpFollowTerminalCwd: 'tini_terminal_sftp_follow_cwd',
   sidebarOpen: 'tini_terminal_sidebar_open',
   sidebarWidth: 'tini_terminal_sidebar_width',
   aiWidth: 'tini_terminal_ai_width',
+  sftpHeight: 'tini_terminal_sftp_height',
   fontSize: 'tini_terminal_font_size',
   settings: 'tini_terminal_settings',
   theme: 'tini_terminal_theme',
@@ -61,10 +66,12 @@ interface SettingsState {
   isSettingsModalOpen: boolean;
   isServerModalOpen: boolean;
   isSftpDrawerOpen: boolean;
+  sftpFollowTerminalCwd: boolean;
   isAiPanelOpen: boolean;
   isServerSidebarOpen: boolean;
   sidebarWidth: number;
   aiPanelWidth: number;
+  sftpHeight: number;
   terminalFontSize: number;
   editingServerId: string | null;
   setPrimaryMode: (mode: AppPrimaryMode) => void;
@@ -76,10 +83,13 @@ interface SettingsState {
   toggleSettingsModal: (open?: boolean) => void;
   toggleServerModal: (open?: boolean, serverId?: string | null) => void;
   toggleSftpDrawer: (open?: boolean) => void;
+  setSftpFollowTerminalCwd: (enabled: boolean) => void;
   toggleAiPanel: (open?: boolean) => void;
   toggleServerSidebar: (open?: boolean) => void;
   setSidebarWidth: (width: number) => void;
   setAiPanelWidth: (width: number) => void;
+  setSftpHeight: (height: number) => void;
+  toggleSftpHeightExpanded: () => void;
   setTerminalFontSize: (size: number) => void;
   /** 窗口尺寸变化后重新收敛面板宽度，避免恢复的旧宽度把终端挤出视口 */
   syncLayoutToViewport: () => void;
@@ -107,10 +117,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   isSettingsModalOpen: false,
   isServerModalOpen: false,
   isSftpDrawerOpen: readStoredBoolean('sftpOpen', false),
+  sftpFollowTerminalCwd: readStoredBoolean('sftpFollowTerminalCwd', false),
   isAiPanelOpen: readStoredBoolean('aiPanelOpen', true),
   isServerSidebarOpen: true,
   sidebarWidth: 240,
   aiPanelWidth: 360,
+  sftpHeight: DEFAULT_SFTP_HEIGHT,
   terminalFontSize: 14,
   editingServerId: null,
 
@@ -133,9 +145,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const savedAiPanelOpen = readStored('aiPanelOpen');
       const savedPrimaryMode = readStored('primaryMode') as AppPrimaryMode | null;
       const savedSftpOpen = readStored('sftpOpen');
+      const savedSftpFollowCwd = readStored('sftpFollowTerminalCwd');
       const savedSidebarOpen = readStored('sidebarOpen');
       const savedSidebarWidth = readStored('sidebarWidth');
       const savedAiWidth = readStored('aiWidth');
+      const savedSftpHeight = readStored('sftpHeight');
       const savedFontSize = readStored('fontSize');
 
       if (savedAiPanelOpen !== null) set({ isAiPanelOpen: savedAiPanelOpen === 'true' });
@@ -143,9 +157,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         set({ primaryMode: savedPrimaryMode });
       }
       if (savedSftpOpen !== null) set({ isSftpDrawerOpen: savedSftpOpen === 'true' });
+      if (savedSftpFollowCwd !== null) {
+        set({ sftpFollowTerminalCwd: savedSftpFollowCwd === 'true' });
+      }
       if (savedSidebarOpen !== null) set({ isServerSidebarOpen: savedSidebarOpen === 'true' });
       if (savedSidebarWidth) get().setSidebarWidth(Number(savedSidebarWidth));
       if (savedAiWidth) get().setAiPanelWidth(Number(savedAiWidth));
+      if (savedSftpHeight) get().setSftpHeight(Number(savedSftpHeight));
       if (savedFontSize) set({ terminalFontSize: Number(savedFontSize) });
 
       if (window.__TAURI_INTERNALS__) {
@@ -353,6 +371,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     });
   },
 
+  setSftpFollowTerminalCwd: (enabled: boolean) => {
+    writeStored('sftpFollowTerminalCwd', String(enabled));
+    set({ sftpFollowTerminalCwd: enabled });
+  },
+
   toggleAiPanel: (open?: boolean) => {
     set((state) => {
       const next = open !== undefined ? open : !state.isAiPanelOpen;
@@ -383,15 +406,27 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     writeStored('aiWidth', String(clamped));
   },
 
+  setSftpHeight: (height: number) => {
+    const clamped = clampSftpPreference(height);
+    set({ sftpHeight: clamped });
+    writeStored('sftpHeight', String(clamped));
+  },
+
+  toggleSftpHeightExpanded: () => {
+    get().setSftpHeight(nextSftpHeightPreference(get().sftpHeight));
+  },
+
   syncLayoutToViewport: () => {
-    // 面板宽度在渲染时按视口收敛，这里仅清理超出绝对区间的历史脏值
-    const { sidebarWidth, aiPanelWidth } = get();
+    // 面板尺寸在渲染时按视口收敛，这里仅清理超出绝对区间的历史脏值
+    const { sidebarWidth, aiPanelWidth, sftpHeight } = get();
     const nextSidebar = clampSidebarPreference(sidebarWidth);
     const nextAi = clampAiPanelPreference(aiPanelWidth);
-    if (nextSidebar === sidebarWidth && nextAi === aiPanelWidth) return;
-    set({ sidebarWidth: nextSidebar, aiPanelWidth: nextAi });
+    const nextSftp = clampSftpPreference(sftpHeight);
+    if (nextSidebar === sidebarWidth && nextAi === aiPanelWidth && nextSftp === sftpHeight) return;
+    set({ sidebarWidth: nextSidebar, aiPanelWidth: nextAi, sftpHeight: nextSftp });
     writeStored('sidebarWidth', String(nextSidebar));
     writeStored('aiWidth', String(nextAi));
+    writeStored('sftpHeight', String(nextSftp));
   },
 
   toggleAiPanelWide: () => {

@@ -74,3 +74,45 @@ export function nextAiPanelPreference(currentWidth: number, windowWidth = viewpo
     currentWidth > 500 ? COMPACT_AI_PANEL_WIDTH : Math.round(windowWidth * WIDE_AI_PANEL_RATIO);
   return clampAiPanelPreference(target);
 }
+
+/** 终端区纵向布局约束：保证上方终端始终保留可用高度，SFTP 底部停靠面板可自由拖拽 */
+export const MIN_TERMINAL_HEIGHT = 160;
+export const MIN_SFTP_HEIGHT = 180;
+export const DEFAULT_SFTP_HEIGHT = 280;
+export const SFTP_ABS_MIN = 180;
+export const SFTP_ABS_MAX = 720;
+/** 顶部标题栏 (40px) + 底部状态栏 (24px) */
+const CHROME_VERTICAL_HEIGHT = 64;
+
+function viewportHeight(fallback = 800): number {
+  return typeof window !== 'undefined' && window.innerHeight > 0
+    ? window.innerHeight
+    : fallback;
+}
+
+/** SFTP 底部面板最大高度：为上方终端保留最小高度，且不超过主区 72% */
+export function maxSftpHeight(windowHeight = viewportHeight()): number {
+  const mainHeight = Math.max(MIN_TERMINAL_HEIGHT + MIN_SFTP_HEIGHT, windowHeight - CHROME_VERTICAL_HEIGHT);
+  const byTerminal = mainHeight - MIN_TERMINAL_HEIGHT;
+  const byRatio = Math.round(mainHeight * 0.72);
+  return Math.max(MIN_SFTP_HEIGHT, Math.min(SFTP_ABS_MAX, byTerminal, byRatio));
+}
+
+export function clampSftpHeight(height: number, windowHeight = viewportHeight()): number {
+  return Math.max(MIN_SFTP_HEIGHT, Math.min(maxSftpHeight(windowHeight), Math.round(height)));
+}
+
+/** 仅做绝对区间收敛，用于持久化 SFTP 面板高度偏好 */
+export function clampSftpPreference(height: number): number {
+  return Math.max(SFTP_ABS_MIN, Math.min(SFTP_ABS_MAX, Math.round(height)));
+}
+
+/** 双击手柄或点击展开按钮时，在紧凑与大视口高度之间切换 */
+export function nextSftpHeightPreference(
+  currentHeight: number,
+  windowHeight = viewportHeight()
+): number {
+  const expanded = Math.round(Math.max(DEFAULT_SFTP_HEIGHT + 120, maxSftpHeight(windowHeight) * 0.85));
+  const target = currentHeight > DEFAULT_SFTP_HEIGHT + 60 ? DEFAULT_SFTP_HEIGHT : expanded;
+  return clampSftpPreference(target);
+}
